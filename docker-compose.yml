@@ -1,0 +1,91 @@
+services:
+  mysql:
+    image: mysql:8   # 8.4 系;dev 数据卷自 ch02 起就是 8.4 的数据文件,钉 8.0 会拒绝降级启动
+    container_name: mewhelp-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: mewhelp
+    ports:
+      # 本机 MySQL80 占用 3306 且当前账号无权限停服务，改 host 端口 3307；
+      # 容器内仍是 3306，应用侧 DATABASE_URL 指向 localhost:3307 即可。
+      - "3307:3306"
+    volumes:
+      - mewhelp-mysql-data:/var/lib/mysql
+      - ./sql:/docker-entrypoint-initdb.d:ro   # 首启按文件名序执行 ch02-ddl.sql → ch02-seed.sql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # ch04: Milvus Standalone(唯 Standalone 支持原生 BM25 全文检索)+ etcd + S3
+  # 注意: 上游 minio/minio 开源版已归档下架(2026),官方镜像不再可拉取。
+  # 这里换成 RustFS: 同样的 S3 API / 9000 端口 / minioadmin 凭据,
+  # Milvus 侧零改动,仅镜像与启动参数不同。
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.16
+    container_name: mewhelp-milvus-etcd
+    environment:
+      - ETCD_AUTO_COMPACTION_MODE=revision
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_QUOTA_BACKEND_BYTES=4294967296
+      - ETCD_SNAPSHOT_COUNT=50000
+    volumes:
+      - mewhelp-milvus-etcd:/etcd
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  minio:
+    image: docker.m.daocloud.io/rustfs/rustfs:latest
+    container_name: mewhelp-milvus-minio
+    environment:
+      MINIO_ACCESS_KEY: minioadmin       # RustFS 兼容的旧变量名
+      MINIO_SECRET_KEY: minioadmin
+      RUSTFS_ACCESS_KEY: minioadmin
+      RUSTFS_SECRET_KEY: minioadmin
+      RUSTFS_VOLUMES: /data
+      RUSTFS_OBS_LOGGER_LEVEL: warn
+    volumes:
+      # 用镜像内已属主 rustfs(10001) 的 /data，避免新建 volume 挂载点 root 属主导致 File access denied
+      - mewhelp-milvus-minio:/data
+    command: rustfs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/health/ready"]
+      interval: 10s
+      start_period: 20s
+      timeout: 10s
+      retries: 10
+
+  milvus-standalone:
+    image: milvusdb/milvus:v2.6.22
+    container_name: mewhelp-milvus
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: minioadmin
+      MINIO_SECRET_ACCESS_KEY: minioadmin
+    volumes:
+      - mewhelp-milvus-data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      start_period: 90s
+      timeout: 20s
+      retries: 5
+    ports:
+      - "19530:19530"
+      - "9091:9091"
+    depends_on:
+      - etcd
+      - minio
+
+volumes:
+  mewhelp-mysql-data:
+  mewhelp-milvus-etcd:
+  mewhelp-milvus-minio:
+  mewhelp-milvus-data:
