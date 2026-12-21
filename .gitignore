@@ -27,3 +27,6 @@ data/ch04/*.log
 .jbeval/
 .DS_Store
 *.swp
+
+# 面试突击资料:本地自用,不上传公开仓库
+MewHelp-面试突击-源码图解.html
